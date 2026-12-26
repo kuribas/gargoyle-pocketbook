@@ -39,6 +39,7 @@ games, in `applications/gargoyle/saves/`, are left alone.
   symbols (**123**). **Hide** makes more room for the text.
 - With **words**, tapping *examine*, holding *drawbridge* in the text, and tapping **Enter** is a
   whole command.
+- Hold **Del** to keep deleting. On the pages with words and the compass, it deletes whole words.
 - Gray keys, such as *look* and *N*, run a command right away.
 
 If a game has saves, opening it offers to continue from one of them. This enters `restore` at the

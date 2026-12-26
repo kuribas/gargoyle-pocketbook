@@ -1,7 +1,7 @@
 /* Desktop stand-in for libinkview, for testing the frontend without a reader.
  *
  * It replays the script named by $MOCK_SCRIPT, one line per event:
- *   tap X Y | hold X Y | slow X Y | slide X Y X2 Y2 | key CODE | shot FILE.pgm | sleep MS | exit
+ *   tap X Y | hold X Y | slow X Y | press X Y MS | slide X Y X2 Y2 | key CODE | shot FILE.pgm | sleep MS | exit
  * and logs screen updates to stderr. When the script ends, so does the app. */
 #include <stdarg.h>
 #include <ft2build.h>
@@ -80,8 +80,10 @@ void FullUpdate(void) { show("full", 0, 0, W, H); }
 void PartialUpdate(int x, int y, int w, int h) { show("partial", x, y, w, h); }
 void DynamicUpdate(int x, int y, int w, int h) { show("dynamic", x, y, w, h); }
 void DynamicUpdateBW(int x, int y, int w, int h) { show("dynamicbw", x, y, w, h); }
-void SetHardTimer(const char *n, iv_timerproc p, int ms) { (void)n; (void)p; (void)ms; }
-void ClearTimerByName(const char *n) { (void)n; }
+/* Only the key repeat timer runs, and only during "press". */
+static iv_timerproc repeat_proc; static int repeat_ms;
+void SetHardTimer(const char *n, iv_timerproc p, int ms) { if (!strcmp(n, "glkrepeat")) { repeat_proc = p; repeat_ms = ms; } }
+void ClearTimerByName(const char *n) { if (!strcmp(n, "glkrepeat")) repeat_proc = NULL; }
 char IsAnyEvents(void) { return 0; }
 void CloseApp(void) { closing = 1; }
 void PrepareForLoop(iv_handler h) { handler_fn = h; const char *p = getenv("MOCK_SCRIPT"); script = p ? fopen(p, "r") : NULL; }
@@ -93,6 +95,11 @@ void ProcessEventLoop(void)
     if (sscanf(buf, "tap %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERUP, a, b); }
     else if (sscanf(buf, "hold %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERLONG, a, b); handler_fn(EVT_POINTERUP, a, b); }
     else if (sscanf(buf, "slow %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); usleep(700000); handler_fn(EVT_POINTERUP, a, b); }
+    else if (sscanf(buf, "press %d %d %d", &a, &b, &c) == 3) {
+        handler_fn(EVT_POINTERDOWN, a, b);
+        while (repeat_proc && c >= repeat_ms) { iv_timerproc p = repeat_proc; c -= repeat_ms; repeat_proc = NULL; p(); }
+        handler_fn(EVT_POINTERUP, a, b);
+    }
     else if (sscanf(buf, "slide %d %d %d %d", &a, &b, &c, &d) == 4) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERUP, c, d); }
     else if (sscanf(buf, "key %i", &a) == 1) { handler_fn(EVT_KEYPRESS, a, 0); handler_fn(EVT_KEYRELEASE, a, 0); }
     else if (sscanf(buf, "sleep %d", &a) == 1) usleep(a * 1000);

@@ -52,6 +52,7 @@ struct Button {
     std::function<void()> action;
     bool immediate; // runs a whole command, rather than adding to the input
     bool selected;  // the current tab
+    bool repeat;    // keeps going while held
 };
 
 enum class Panel { Letters, Words, Compass, Symbols, Hidden, Quit, Slots };
@@ -65,6 +66,13 @@ constexpr int FULL_UPDATE_INTERVAL = 40;
 constexpr auto LONG_TAP = std::chrono::milliseconds(600);
 
 const char *const TIMER_NAME = "glktimer";
+
+// Holding a repeating key: the wait before it starts, between repeats, and a
+// limit in case the end of the touch gets lost.
+const char *const REPEAT_TIMER_NAME = "glkrepeat";
+constexpr int REPEAT_DELAY = 500;
+constexpr int REPEAT_INTERVAL = 150;
+constexpr int REPEAT_MAX = 100;
 
 ifont *key_font;
 ifont *small_font;
@@ -97,6 +105,9 @@ bool scrolled_back = false;
 
 Clock::time_point touch_start;
 bool touch_handled = false;
+
+std::function<void()> repeat_action;
+int repeats = 0;
 
 // A common word was just added, so put a space before the next letter. It's not
 // typed right away, as deleting it would look like nothing happened.
@@ -345,6 +356,7 @@ struct Key {
     std::function<void()> action;
     bool immediate = false;
     bool selected = false;
+    bool repeat = false;
 };
 
 void add_row(int row, const std::vector<Key> &keys)
@@ -361,7 +373,7 @@ void add_row(int row, const std::vector<Key> &keys)
         int x0 = x * ScreenWidth() / total;
         x += key.width;
         int x1 = x * ScreenWidth() / total;
-        buttons.push_back({x0, y, x1 - x0, h, key.label, key.action, key.immediate, key.selected});
+        buttons.push_back({x0, y, x1 - x0, h, key.label, key.action, key.immediate, key.selected, key.repeat});
     }
 }
 
@@ -403,7 +415,7 @@ void layout_tabs()
                 tab("123", Panel::Symbols), tab("hide", Panel::Hidden), tab("quit", Panel::Quit)});
 }
 
-const Key BACKSPACE = {"Del", 1.5, [] { enter(keycode_Delete); }};
+const Key BACKSPACE = {"Del", 1.5, [] { enter(keycode_Delete); }, false, false, true};
 const Key ENTER = {"Enter", 2, [] { enter(keycode_Return); }};
 
 void layout_letters()
@@ -458,7 +470,7 @@ void layout_words()
     add_row(3, row({"put", "give", "show", "ask", "talk to", "all"}));
 
     auto last = row({"in", "on", "with", "to", "about"});
-    last.push_back({"Del", 1, [] { enter(keycode_DeleteWordLeft); }});
+    last.push_back({"Del", 1, [] { enter(keycode_DeleteWordLeft); }, false, false, true});
     last.push_back({"Enter", 1.6, [] { enter(keycode_Return); }});
     add_row(4, last);
 }
@@ -472,7 +484,7 @@ void layout_compass()
     add_row(3, {command_key("SW", "southwest"), command_key("S", "south"), command_key("SE", "southeast"),
                 command_key("in", "in"), command_key("wait", "wait"), command_key("restore", "restore")});
     add_row(4, {command_key("yes", "yes"), command_key("no", "no"), command_key("again", "again"),
-                command_key("out", "out"), {"Del", 1, [] { enter(keycode_DeleteWordLeft); }},
+                command_key("out", "out"), {"Del", 1, [] { enter(keycode_DeleteWordLeft); }, false, false, true},
                 {"Enter", 1, [] { enter(keycode_Return); }}});
 }
 
@@ -528,7 +540,7 @@ void draw_panel()
         layout_symbols();
         break;
     case Panel::Hidden:
-        buttons.push_back({0, text_height(), ScreenWidth(), panel_height(), "Show keyboard", [] { set_panel(keyboard); }, false, false});
+        buttons.push_back({0, text_height(), ScreenWidth(), panel_height(), "Show keyboard", [] { set_panel(keyboard); }, false, false, false});
         break;
     case Panel::Quit:
         add_row(1, {{"Quit the game? Unsaved progress will be lost.", 1, [] {}}});
@@ -730,6 +742,22 @@ bool long_tap(int x, int y)
     return true;
 }
 
+void repeat_key()
+{
+    if (repeat_action && ++repeats <= REPEAT_MAX) {
+        repeat_action();
+        SetHardTimer(REPEAT_TIMER_NAME, repeat_key, REPEAT_INTERVAL);
+    }
+}
+
+void stop_repeating()
+{
+    if (repeat_action) {
+        repeat_action = nullptr;
+        ClearTimerByName(REPEAT_TIMER_NAME);
+    }
+}
+
 // Keys react to the start of a touch, so that it doesn't matter if the finger
 // slides off. Other panels wait for the end: "Quit" returns to the game picker,
 // which shouldn't see half of a touch.
@@ -743,6 +771,11 @@ bool touch_key(int x, int y)
         if (x >= button.x && x < button.x + button.w && y >= button.y && y < button.y + button.h) {
             // The action may rebuild the list of buttons.
             auto action = button.action;
+            if (button.repeat) {
+                repeat_action = action;
+                repeats = 0;
+                SetHardTimer(REPEAT_TIMER_NAME, repeat_key, REPEAT_DELAY);
+            }
             action();
             return true;
         }
@@ -761,11 +794,13 @@ int handler(int type, int par1, int par2)
         return 0;
 
     case EVT_POINTERDOWN:
+        stop_repeating();
         touch_start = Clock::now();
         touch_handled = touch_key(par1, par2);
         return 1;
 
     case EVT_POINTERCANCEL:
+        stop_repeating();
         touch_handled = true;
         return 0;
 
@@ -776,6 +811,7 @@ int handler(int type, int par1, int par2)
         return 1;
 
     case EVT_POINTERUP:
+        stop_repeating();
         if (!touch_handled && Clock::now() - touch_start >= LONG_TAP) {
             touch_handled = long_tap(par1, par2);
         }
