@@ -53,10 +53,12 @@ On x86-64 Linux with git, curl, 7z, zstd, zip, cmake, make and pkg-config:
 ```
 ./setup.sh     # downloads about 1.5 GB, mostly the PocketBook SDK
 ./build.sh
-./package.sh   # creates dist/gargoyle-pocketbook.zip and the source archive
+./package.sh   # creates dist/gargoyle-pocketbook.zip
 ```
 
-- `patches/`: the port, as patches against the Gargoyle commit in `patches/BASE`
+- `garglk/`: the Gargoyle source, from upstream commit `5dae685`. The port is in
+  `garglk/garglk/sysinkview.cpp`, `launchinkview.cpp`, `fontinkview.cpp` and `CMakeLists.txt`.
+  There is also a fix for justified text in `wintext.cpp`.
 - `toolchain/`: CMake toolchain file, using KOReader's GCC with the SDK's InkView library
 - `package/`: startup script and e-ink settings
 - `mock/`: desktop stand-in for InkView that replays scripted taps and takes screenshots

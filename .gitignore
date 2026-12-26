@@ -2,7 +2,6 @@
 /build/
 /deps/
 /dist/
-/garglk/
 /mock/include/
 /mock/lib/
 __pycache__/

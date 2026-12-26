@@ -17,7 +17,5 @@ cp deps/libpng/LICENSE "$app/licenses/libpng.txt"
 cp deps/libjpeg-turbo/LICENSE.md "$app/licenses/libjpeg-turbo.txt"
 cp deps/libjpeg-turbo/README.ijg "$app/licenses/libjpeg-ijg.txt"
 cp deps/freetype/docs/FTL.TXT "$app/licenses/freetype.txt"
-# The GPL asks for the source to be offered along with the binaries.
-git -C garglk archive --prefix=garglk/ -o "$PWD/dist/gargoyle-pocketbook-source.tar.gz" HEAD
 rm -f dist/gargoyle-pocketbook.zip
 (cd "$out" && zip -qr ../../dist/gargoyle-pocketbook.zip applications)

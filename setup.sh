@@ -1,6 +1,6 @@
 #!/bin/sh
-# Download the toolchain, InkView, Gargoyle and the libraries it needs, and
-# build the libraries. Steps that are already done are skipped.
+# Download the toolchain, InkView and the libraries Gargoyle needs, and build
+# the libraries. Steps that are already done are skipped.
 set -e
 cd "$(dirname "$0")"
 root=$PWD
@@ -32,14 +32,6 @@ if [ ! -f sdk/$inkview/include/inkview.h ]; then
     fetch https://github.com/pocketbook/SDK_6.3.0/releases/download/6.8/SDK-B288-6.8.7z \
         sdk/SDK-B288-6.8.7z b924fbeba90e9258854e910c2c29a3105e6fb9c6e0e6de4cb13a015be3fc23e2
     7z x -y -bso0 -osdk sdk/SDK-B288-6.8.7z "$inkview/include" "$inkview/lib/libinkview.so"
-fi
-
-if [ ! -d garglk ]; then
-    git init -q garglk
-    git -C garglk remote add origin https://github.com/garglk/garglk.git
-    git -C garglk fetch -q --depth 1 origin "$(cat patches/BASE)"
-    git -C garglk checkout -q -b pocketbook FETCH_HEAD
-    git -C garglk -c user.name=setup -c user.email=setup@localhost am -q "$root"/patches/*.patch
 fi
 
 clone deps/zlib v1.3.1 https://github.com/madler/zlib.git

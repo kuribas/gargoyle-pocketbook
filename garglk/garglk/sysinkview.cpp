@@ -1,0 +1,733 @@
+// PocketBook (InkView) frontend for Gargoyle.
+//
+// This file is part of Gargoyle.
+//
+// Gargoyle is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+
+// Gargoyle draws into gli_image_rgb, which covers the screen above the
+// on-screen panel. The panel (keyboard, save slots, quit confirmation) is
+// drawn here with InkView, since the system keyboard is modal and can't
+// deliver single key presses.
+//
+// InkViewMain() is nothing more than PrepareForLoop() followed by repeated
+// ProcessEventLoop() calls, each of which handles a pending event or waits
+// for one. That lets gli_select() drive the loop itself.
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <inkview.h>
+
+#include "format.h"
+
+#include "glk.h"
+#include "garglk.h"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct Button {
+    int x, y, w, h;
+    std::string label;
+    std::function<void()> action;
+};
+
+enum class Panel { Letters, Symbols, Hidden, Quit, Slots };
+
+constexpr int SLOTS = 8;
+
+// After this many partial updates, do a full one to clear ghosting.
+constexpr int FULL_UPDATE_INTERVAL = 40;
+
+const char *const TIMER_NAME = "glktimer";
+
+ifont *key_font;
+ifont *small_font;
+
+std::vector<Button> buttons;
+Panel panel = Panel::Letters;
+Panel keyboard = Panel::Letters; // which keyboard to go back to
+bool shifted = false;
+
+// What the screen currently shows of gli_image_rgb, as 8-bit gray.
+std::vector<unsigned char> shadow;
+int shadow_w, shadow_h;
+
+bool window_open = false;
+bool refresh_needed = true;
+bool full_update_needed = true;
+bool quitting = false;
+int partial_updates = 0;
+
+glui32 timer_ms = 0;
+Clock::time_point timer_deadline;
+
+std::string slot_title;
+std::vector<std::string> slot_paths;
+bool slot_saving;
+std::optional<std::string> slot_choice;
+bool slot_done;
+
+int key_height()
+{
+    return ScreenHeight() / 18;
+}
+
+int panel_height()
+{
+    return panel == Panel::Hidden ? key_height() * 2 / 3 : key_height() * 5;
+}
+
+int text_height()
+{
+    return ScreenHeight() - panel_height();
+}
+
+void draw_panel();
+
+void set_panel(Panel next)
+{
+    int old_height = text_height();
+
+    panel = next;
+    if (next == Panel::Letters || next == Panel::Symbols) {
+        keyboard = next;
+    }
+
+    if (window_open && text_height() != old_height) {
+        shadow.clear();
+        full_update_needed = true;
+        refresh_needed = true;
+        gli_windows_size_change(ScreenWidth(), text_height(), true);
+    }
+
+    draw_panel();
+    if (!full_update_needed) {
+        PartialUpdate(0, text_height(), ScreenWidth(), panel_height());
+    }
+}
+
+void press(glui32 key)
+{
+    gli_input_handle_key(key);
+    refresh_needed = true;
+}
+
+// Is the game waiting for a single key ("press any key") with everything read?
+bool wants_any_key()
+{
+    return gli_focuswin != nullptr &&
+        (gli_focuswin->char_request || gli_focuswin->char_request_uni) &&
+        !gli_focuswin->more_request && !gli_focuswin->scroll_request;
+}
+
+void page_down()
+{
+    press(wants_any_key() ? ' ' : keycode_PageDown);
+}
+
+void type(const std::string &text)
+{
+    for (unsigned char c : text) {
+        press(c);
+    }
+}
+
+void command(const std::string &text)
+{
+    // Commands only make sense at a prompt; otherwise each letter would be
+    // taken as a separate answer to a "press a key" request.
+    if (gli_focuswin != nullptr && (gli_focuswin->line_request || gli_focuswin->line_request_uni)) {
+        press(keycode_Escape); // clears whatever was typed so far
+        type(text);
+        press(keycode_Return);
+    }
+}
+
+// Add a row of buttons. Widths are relative to each other.
+struct Key {
+    std::string label;
+    double width;
+    std::function<void()> action;
+};
+
+void add_row(int row, const std::vector<Key> &keys)
+{
+    double total = 0;
+    for (const auto &key : keys) {
+        total += key.width;
+    }
+
+    int h = key_height();
+    int y = text_height() + row * h;
+    double x = 0;
+    for (const auto &key : keys) {
+        int x0 = x * ScreenWidth() / total;
+        x += key.width;
+        int x1 = x * ScreenWidth() / total;
+        buttons.push_back({x0, y, x1 - x0, h, key.label, key.action});
+    }
+}
+
+Key letter(char c)
+{
+    std::string label(1, c);
+    return {label, 1, [c] {
+        press(static_cast<unsigned char>(c));
+        if (shifted) {
+            shifted = false;
+            set_panel(Panel::Letters);
+        }
+    }};
+}
+
+std::vector<Key> letters(const std::string &chars)
+{
+    std::vector<Key> keys;
+    for (char c : chars) {
+        keys.push_back(letter(shifted && c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c));
+    }
+    return keys;
+}
+
+void layout_keyboard()
+{
+    auto cmd = [](const char *label, const char *text) {
+        return Key{label, 1, [text] { command(text); }};
+    };
+
+    const Key backspace = {"Del", 1.5, [] { press(keycode_Delete); }};
+    const Key enter = {"Enter", 2, [] { press(keycode_Return); }};
+    const Key hide = {"Hide", 1.5, [] { set_panel(Panel::Hidden); }};
+    const Key space = {"space", 4, [] { press(' '); }};
+    const Key up = {"Up", 1.2, [] { press(keycode_Up); }};
+    const Key down = {"Down", 1.2, [] { press(keycode_Down); }};
+
+    if (panel == Panel::Letters) {
+        add_row(0, {cmd("look", "look"), cmd("inv", "inventory"), cmd("N", "north"), cmd("S", "south"),
+                    cmd("E", "east"), cmd("W", "west"), cmd("up", "up"), cmd("dn", "down"), cmd("undo", "undo")});
+        add_row(1, letters("qwertyuiop"));
+
+        auto row = letters("asdfghjkl");
+        row.push_back(backspace);
+        add_row(2, row);
+
+        row = letters("zxcvbnm,.");
+        row.insert(row.begin(), {shifted ? "SHIFT" : "Shift", 1.5, [] {
+            shifted = !shifted;
+            set_panel(Panel::Letters);
+        }});
+        add_row(3, row);
+
+        add_row(4, {{"123", 1.5, [] { set_panel(Panel::Symbols); }}, up, down, space, hide, enter});
+    } else {
+        add_row(0, {{"Quit", 1, [] { set_panel(Panel::Quit); }},
+                    {"Esc", 1, [] { press(keycode_Escape); }},
+                    {"Tab", 1, [] { press(keycode_Tab); }},
+                    {"Left", 1, [] { press(keycode_Left); }},
+                    {"Right", 1, [] { press(keycode_Right); }},
+                    {"Home", 1, [] { press(keycode_Home); }},
+                    {"End", 1, [] { press(keycode_End); }}});
+        add_row(1, letters("1234567890"));
+        auto row = letters("-/:;()&\"'");
+        row.push_back(backspace);
+        add_row(2, row);
+        add_row(3, letters("?!#%*+=<>@,."));
+        add_row(4, {{"abc", 1.5, [] { set_panel(Panel::Letters); }}, up, down, space, hide, enter});
+    }
+}
+
+std::string slot_label(int i)
+{
+    struct stat st;
+    if (stat(slot_paths[i].c_str(), &st) != 0) {
+        return Format("{}: empty", i + 1);
+    }
+
+    char date[32];
+    std::strftime(date, sizeof date, "%d %b %H:%M", std::localtime(&st.st_mtime));
+    return Format("{}: {}", i + 1, date);
+}
+
+void layout_slots()
+{
+    for (int row = 0; row < SLOTS / 2; row++) {
+        std::vector<Key> keys;
+        for (int i = row * 2; i < row * 2 + 2; i++) {
+            keys.push_back({slot_label(i), 1, [i] {
+                // An empty slot can't be loaded.
+                if (slot_saving || access(slot_paths[i].c_str(), F_OK) == 0) {
+                    slot_choice = slot_paths[i];
+                    slot_done = true;
+                }
+            }});
+        }
+        add_row(row, keys);
+    }
+    add_row(SLOTS / 2, {{slot_title + " - tap here to cancel", 1, [] { slot_done = true; }}});
+}
+
+void draw_panel()
+{
+    buttons.clear();
+
+    switch (panel) {
+    case Panel::Letters:
+    case Panel::Symbols:
+        layout_keyboard();
+        break;
+    case Panel::Hidden:
+        buttons.push_back({0, text_height(), ScreenWidth(), panel_height(), "Show keyboard", [] { set_panel(keyboard); }});
+        break;
+    case Panel::Quit:
+        add_row(1, {{"Quit the game? Unsaved progress will be lost.", 1, [] {}}});
+        add_row(3, {{"Quit", 1, [] { quitting = true; }}, {"Keep playing", 1, [] { set_panel(keyboard); }}});
+        break;
+    case Panel::Slots:
+        layout_slots();
+        break;
+    }
+
+    FillArea(0, text_height(), ScreenWidth(), panel_height(), WHITE);
+    FillArea(0, text_height(), ScreenWidth(), 2, BLACK);
+
+    for (const auto &button : buttons) {
+        DrawRect(button.x + 2, button.y + 4, button.w - 4, button.h - 6, LGRAY);
+        SetFont(button.label.size() > 1 ? small_font : key_font, BLACK);
+        DrawTextRect(button.x + 2, button.y + 4, button.w - 4, button.h - 6, button.label.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
+    }
+}
+
+void put_gray(const icanvas *canvas, int x, int y, unsigned char gray)
+{
+    unsigned char *row = canvas->addr + y * canvas->scanline;
+
+    switch (canvas->depth) {
+    case 8:
+        row[x] = gray;
+        break;
+    case 24:
+        std::memset(row + x * 3, gray, 3);
+        break;
+    case 32:
+        std::memset(row + x * 4, gray, 3);
+        row[x * 4 + 3] = 0xff;
+        break;
+    default:
+        DrawPixel(x, y, gray * 0x010101);
+        break;
+    }
+}
+
+// Copy what changed in Gargoyle's image to the screen.
+void blit()
+{
+    const int w = gli_image_rgb.width();
+    const int h = std::min(gli_image_rgb.height(), text_height());
+    const icanvas *canvas = GetCanvas();
+
+    if (canvas == nullptr || canvas->addr == nullptr || w > canvas->width || h > canvas->height) {
+        return;
+    }
+
+    if (shadow.empty() || shadow_w != w || shadow_h != h) {
+        shadow.assign(static_cast<std::size_t>(w) * h, 0xff);
+        shadow_w = w;
+        shadow_h = h;
+        full_update_needed = true;
+        FillArea(0, 0, w, h, WHITE);
+    }
+
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+
+    for (int y = 0; y < h; y++) {
+        const unsigned char *src = gli_image_rgb.data() + y * gli_image_rgb.stride();
+        unsigned char *old = &shadow[static_cast<std::size_t>(y) * w];
+        for (int x = 0; x < w; x++, src += 3) {
+            unsigned char gray = (src[0] * 77 + src[1] * 151 + src[2] * 28) >> 8;
+            if (gray != old[x]) {
+                old[x] = gray;
+                put_gray(canvas, x, y, gray);
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = y;
+            }
+        }
+    }
+
+    if (full_update_needed || partial_updates >= FULL_UPDATE_INTERVAL) {
+        FullUpdate();
+        full_update_needed = false;
+        partial_updates = 0;
+    } else if (x1 >= 0) {
+        // Typing changes a single line: favor speed there, and quality
+        // when there's something new to read.
+        if (y1 - y0 < gli_leading * 2) {
+            DynamicUpdate(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        } else {
+            PartialUpdate(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+            partial_updates++;
+        }
+    }
+}
+
+void refresh()
+{
+    if (!gli_drawselect || gli_force_redraw) {
+        gli_windows_redraw();
+    } else {
+        gli_drawselect = false;
+    }
+
+    refresh_needed = false;
+    blit();
+}
+
+bool wants_mouse()
+{
+    for (window_t *win = gli_window_iterate_treeorder(nullptr); win != nullptr; win = gli_window_iterate_treeorder(win)) {
+        if (win->mouse_request) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void tap(int x, int y)
+{
+    for (const auto &button : buttons) {
+        if (x >= button.x && x < button.x + button.w && y >= button.y && y < button.y + button.h) {
+            // The action may rebuild the list of buttons.
+            auto action = button.action;
+            action();
+            return;
+        }
+    }
+
+    // A modal panel is waiting for an answer.
+    if (panel == Panel::Slots || panel == Panel::Quit || y >= text_height()) {
+        return;
+    }
+
+    if (wants_mouse() || gli_get_hyperlink(x, y) != 0) {
+        gli_input_handle_click(x, y, 1);
+        gli_copyselect = false;
+        refresh_needed = true;
+    } else {
+        page_down();
+    }
+}
+
+int handler(int type, int par1, int par2)
+{
+    switch (type) {
+    case EVT_SHOW:
+        draw_panel();
+        shadow.clear();
+        full_update_needed = true;
+        refresh_needed = true;
+        return 0;
+
+    case EVT_POINTERUP:
+        tap(par1, par2);
+        return 1;
+
+    case EVT_KEYPRESS:
+        switch (par1) {
+        case IV_KEY_PREV:
+        case IV_KEY_PREV2:
+            if (panel != Panel::Slots) {
+                press(keycode_PageUp);
+            }
+            return 1;
+        case IV_KEY_NEXT:
+        case IV_KEY_NEXT2:
+            if (panel != Panel::Slots) {
+                page_down();
+            }
+            return 1;
+        case IV_KEY_MENU:
+        case IV_KEY_BACK:
+            if (panel != Panel::Slots) {
+                set_panel(panel == Panel::Quit ? keyboard : Panel::Quit);
+            }
+            return 1;
+        default:
+            return 0;
+        }
+
+    case EVT_EXIT:
+        quitting = true;
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+void process_events()
+{
+    ProcessEventLoop();
+    if (quitting) {
+        gli_exit(0);
+    }
+}
+
+// This exists only to wake up ProcessEventLoop().
+void timer_fired()
+{
+}
+
+bool timed_out()
+{
+    return timer_ms != 0 && Clock::now() >= timer_deadline;
+}
+
+void arm_timer()
+{
+    timer_deadline = Clock::now() + std::chrono::milliseconds(timer_ms);
+    SetHardTimer(TIMER_NAME, timer_fired, std::min<glui32>(timer_ms, std::numeric_limits<int>::max()));
+}
+
+std::string choose_slot(const std::string &title, FileFilter filter, bool saving)
+{
+    static const std::unordered_map<FileFilter, std::string> extensions = {
+        {FileFilter::Save, "glksave"},
+        {FileFilter::Text, "txt"},
+        {FileFilter::Data, "glkdata"},
+    };
+
+    const char *env = std::getenv("GARGLK_SAVE_DIR");
+    std::filesystem::path dir = env != nullptr ? env : garglk::windatadir() + "/saves";
+    std::string game = "game";
+    if (gli_workfile.has_value()) {
+        game = std::filesystem::path(*gli_workfile).stem().string();
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        garglk::winwarning("Saving", Format("Unable to create {}: {}", dir.string(), ec.message()));
+        return "";
+    }
+
+    slot_paths.clear();
+    for (int i = 1; i <= SLOTS; i++) {
+        slot_paths.push_back((dir / Format("{}-{}.{}", game, i, extensions.at(filter))).string());
+    }
+    slot_title = title;
+    slot_saving = saving;
+    slot_choice.reset();
+    slot_done = false;
+
+    refresh();
+    set_panel(Panel::Slots);
+    while (!slot_done) {
+        if (refresh_needed) {
+            refresh();
+        }
+        process_events();
+    }
+    set_panel(keyboard);
+
+    return slot_choice.value_or("");
+}
+
+void show_message(const std::string &title, const std::string &msg)
+{
+    int margin = ScreenWidth() / 12;
+    int h = ScreenHeight() / 3;
+
+    FillArea(margin, margin, ScreenWidth() - margin * 2, h, WHITE);
+    DrawRect(margin, margin, ScreenWidth() - margin * 2, h, BLACK);
+    SetFont(small_font, BLACK);
+    DrawTextRect(margin * 3 / 2, margin * 3 / 2, ScreenWidth() - margin * 3, h - margin, (title + "\n\n" + msg).c_str(), ALIGN_LEFT | VALIGN_TOP);
+    FullUpdate();
+    sleep(5);
+
+    shadow.clear();
+    full_update_needed = true;
+    refresh_needed = true;
+}
+
+std::string executable_dir()
+{
+    std::error_code ec;
+    auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? "." : exe.parent_path().string();
+}
+
+}
+
+void glk_request_timer_events(glui32 ms)
+{
+    timer_ms = ms;
+    if (ms == 0) {
+        ClearTimerByName(TIMER_NAME);
+    } else {
+        arm_timer();
+    }
+}
+
+void gli_notification_waiting()
+{
+}
+
+void garglk::winabort(const std::string &msg)
+{
+    std::cerr << "fatal: " << msg << std::endl;
+    show_message("Error", msg);
+    gli_exit(EXIT_FAILURE);
+}
+
+void garglk::winwarning(const std::string &title, const std::string &msg)
+{
+    std::cerr << "warning: " << msg << std::endl;
+    show_message(title, msg);
+}
+
+void winexit()
+{
+    gli_exit(0);
+}
+
+std::string garglk::winopenfile(const char *prompt, FileFilter filter)
+{
+    return choose_slot(Format("Open: {}", prompt), filter, false);
+}
+
+std::string garglk::winsavefile(const char *prompt, FileFilter filter)
+{
+    return choose_slot(Format("Save: {}", prompt), filter, true);
+}
+
+void winclipstore(const std::vector<glui32> &)
+{
+}
+
+void gli_edit_config()
+{
+}
+
+void wininit()
+{
+    OpenScreen();
+    SetPanelType(PANEL_DISABLED);
+
+    key_font = OpenFont(DEFAULTFONT, ScreenHeight() / 36, 1);
+    small_font = OpenFont(DEFAULTFONT, ScreenHeight() / 50, 1);
+
+    PrepareForLoop(handler);
+}
+
+void winopen()
+{
+    ClearScreen();
+    draw_panel();
+    gli_windows_size_change(ScreenWidth(), text_height(), false);
+    window_open = true;
+}
+
+void wintitle()
+{
+}
+
+void winrepaint(int, int, int, int)
+{
+    refresh_needed = true;
+}
+
+bool windark()
+{
+    return false;
+}
+
+std::optional<std::string> garglk::winfontpath(const std::string &filename)
+{
+    return Format("{}/{}", garglk::windatadir(), filename);
+}
+
+// Everything is installed in a single directory.
+std::string garglk::windatadir()
+{
+    static const std::string dir = executable_dir();
+    return dir;
+}
+
+std::vector<std::string> garglk::winthemedirs()
+{
+    return {garglk::windatadir() + "/themes"};
+}
+
+std::optional<std::string> garglk::winlegacythemedir()
+{
+    return std::nullopt;
+}
+
+std::optional<std::string> garglk::winappdir()
+{
+    return garglk::windatadir();
+}
+
+bool garglk::winisfullscreen()
+{
+    return true;
+}
+
+void gli_select(event_t *event, bool polled)
+{
+    gli_event_clearevent(event);
+
+    // IsAnyEvents() doesn't wait, so this is safe even when polling.
+    while (IsAnyEvents() != 0) {
+        process_events();
+    }
+
+    gli_dispatch_event(event, polled);
+
+    if (refresh_needed) {
+        refresh();
+    }
+
+    if (!polled) {
+        while (event->type == evtype_None && !timed_out()) {
+            if (refresh_needed) {
+                refresh();
+            }
+
+            process_events();
+            gli_dispatch_event(event, polled);
+        }
+    }
+
+    if (event->type == evtype_None && timed_out()) {
+        gli_event_store(evtype_Timer, nullptr, 0, 0);
+        gli_dispatch_event(event, polled);
+        arm_timer();
+    }
+}
+
+void garglk::show_game_info(const garglk::GameInfo &, bool)
+{
+}
