@@ -501,7 +501,7 @@ void win_textbuffer_redraw(window_t *win)
         // kill spaces at the end unless they're a different color
         Color color = gli_override_bg.has_value() ? gli_window_color : win->bgcolor;
         while (i > 0 && linelen > 1 && ln.chars[linelen - 1] == ' '
-                && ln.attrs[linelen - 1].bgcolor == color
+                && ln.attrs[linelen - 1].bg(dwin->styles) == color
                 && !ln.attrs[linelen - 1].reversed(dwin->styles)) {
             linelen--;
         }
