@@ -16,6 +16,9 @@ for a in sys.argv[1:]:
     if a in S: print("tap %d %d"%S[a])
     elif a.startswith('@shot='): print("shot "+a[6:])
     elif a[:6] in ('@hold=','@slow='): print(a[1:5]+" "+a[6:].replace(',',' '))
+    elif a.startswith('@raw='): print(a[5:])
+    elif a.startswith('@type='):
+        for c in a[6:]: print("tap %d %d"%K[c])
     elif a.startswith('@key='): print("key "+a[5:])
     else:
         for c in a: print("tap %d %d"%K[c])

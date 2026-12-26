@@ -1,7 +1,7 @@
 /* Desktop stand-in for libinkview, for testing the frontend without a reader.
  *
  * It replays the script named by $MOCK_SCRIPT, one line per event:
- *   tap X Y | hold X Y | slow X Y | key CODE | shot FILE.pgm | sleep MS | exit
+ *   tap X Y | hold X Y | slow X Y | slide X Y X2 Y2 | key CODE | shot FILE.pgm | sleep MS | exit
  * and logs screen updates to stderr. When the script ends, so does the app. */
 #include <stdarg.h>
 #include <ft2build.h>
@@ -87,12 +87,13 @@ void CloseApp(void) { closing = 1; }
 void PrepareForLoop(iv_handler h) { handler_fn = h; const char *p = getenv("MOCK_SCRIPT"); script = p ? fopen(p, "r") : NULL; }
 void ProcessEventLoop(void)
 {
-    char buf[256], arg[200]; int a, b;
+    char buf[256], arg[200]; int a, b, c, d;
     if (started < 2) { handler_fn(started++ ? EVT_SHOW : EVT_INIT, 0, 0); return; }
     if (!script || !fgets(buf, sizeof buf, script)) { fprintf(stderr, "mock: end of script\n"); closing = 1; handler_fn(EVT_EXIT, 0, 0); return; }
     if (sscanf(buf, "tap %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERUP, a, b); }
     else if (sscanf(buf, "hold %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERLONG, a, b); handler_fn(EVT_POINTERUP, a, b); }
     else if (sscanf(buf, "slow %d %d", &a, &b) == 2) { handler_fn(EVT_POINTERDOWN, a, b); usleep(700000); handler_fn(EVT_POINTERUP, a, b); }
+    else if (sscanf(buf, "slide %d %d %d %d", &a, &b, &c, &d) == 4) { handler_fn(EVT_POINTERDOWN, a, b); handler_fn(EVT_POINTERUP, c, d); }
     else if (sscanf(buf, "key %i", &a) == 1) { handler_fn(EVT_KEYPRESS, a, 0); handler_fn(EVT_KEYRELEASE, a, 0); }
     else if (sscanf(buf, "sleep %d", &a) == 1) usleep(a * 1000);
     else if (sscanf(buf, "shot %199s", arg) == 1) { FILE *f = fopen(arg, "wb"); fprintf(f, "P5 %d %d 255\n", W, H); fwrite(panel, 1, sizeof panel, f); fclose(f); }

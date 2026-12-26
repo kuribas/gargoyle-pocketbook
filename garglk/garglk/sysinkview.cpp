@@ -730,6 +730,26 @@ bool long_tap(int x, int y)
     return true;
 }
 
+// Keys react to the start of a touch, so that it doesn't matter if the finger
+// slides off. Other panels wait for the end: "Quit" returns to the game picker,
+// which shouldn't see half of a touch.
+bool touch_key(int x, int y)
+{
+    if (panel != Panel::Letters && panel != Panel::Words && panel != Panel::Compass && panel != Panel::Symbols) {
+        return false;
+    }
+
+    for (const auto &button : buttons) {
+        if (x >= button.x && x < button.x + button.w && y >= button.y && y < button.y + button.h) {
+            // The action may rebuild the list of buttons.
+            auto action = button.action;
+            action();
+            return true;
+        }
+    }
+    return false;
+}
+
 int handler(int type, int par1, int par2)
 {
     switch (type) {
@@ -742,8 +762,12 @@ int handler(int type, int par1, int par2)
 
     case EVT_POINTERDOWN:
         touch_start = Clock::now();
-        touch_handled = false;
+        touch_handled = touch_key(par1, par2);
         return 1;
+
+    case EVT_POINTERCANCEL:
+        touch_handled = true;
+        return 0;
 
     case EVT_POINTERLONG:
         if (!touch_handled) {
