@@ -138,7 +138,8 @@ bool wants_any_key()
 {
     return gli_focuswin != nullptr &&
         (gli_focuswin->char_request || gli_focuswin->char_request_uni) &&
-        !gli_focuswin->more_request && !gli_focuswin->scroll_request;
+        !gli_focuswin->more_request &&
+        (gli_focuswin->type != wintype_TextBuffer || gli_focuswin->winbuffer()->scrollpos == 0);
 }
 
 void page_down()
