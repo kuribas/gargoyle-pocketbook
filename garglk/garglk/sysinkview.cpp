@@ -285,6 +285,15 @@ int line_middle(int x, int y)
     return y;
 }
 
+// A key on the keyboard, as opposed to one that turns pages.
+void enter(glui32 key)
+{
+    if (wants_command()) {
+        return_to_prompt();
+    }
+    press(key);
+}
+
 std::vector<glui32> word_at(int x, int y)
 {
     std::vector<glui32> word;
@@ -340,7 +349,7 @@ Key letter(char c)
 {
     std::string label(1, c);
     return {label, 1, [c] {
-        press(static_cast<unsigned char>(c));
+        enter(static_cast<unsigned char>(c));
         if (shifted) {
             shifted = false;
             set_panel(Panel::Letters);
@@ -363,10 +372,10 @@ void layout_keyboard()
         return Key{label, 1, [text] { command(text); }};
     };
 
-    const Key backspace = {"Del", 1.5, [] { press(keycode_Delete); }};
-    const Key enter = {"Enter", 2, [] { press(keycode_Return); }};
+    const Key backspace = {"Del", 1.5, [] { enter(keycode_Delete); }};
+    const Key return_key = {"Enter", 2, [] { enter(keycode_Return); }};
     const Key hide = {"Hide", 1.5, [] { set_panel(Panel::Hidden); }};
-    const Key space = {"space", 4, [] { press(' '); }};
+    const Key space = {"space", 4, [] { enter(' '); }};
     const Key up = {"Up", 1.2, [] { press(keycode_Up); }};
     const Key down = {"Down", 1.2, [] { press(keycode_Down); }};
 
@@ -386,7 +395,7 @@ void layout_keyboard()
         }});
         add_row(3, row);
 
-        add_row(4, {{"123", 1.5, [] { set_panel(Panel::Symbols); }}, up, down, space, hide, enter});
+        add_row(4, {{"123", 1.5, [] { set_panel(Panel::Symbols); }}, up, down, space, hide, return_key});
     } else {
         add_row(0, {{"Quit", 1, [] { set_panel(Panel::Quit); }},
                     {"Esc", 1, [] { press(keycode_Escape); }},
@@ -400,7 +409,7 @@ void layout_keyboard()
         row.push_back(backspace);
         add_row(2, row);
         add_row(3, letters("?!#%*+=<>@,."));
-        add_row(4, {{"abc", 1.5, [] { set_panel(Panel::Letters); }}, up, down, space, hide, enter});
+        add_row(4, {{"abc", 1.5, [] { set_panel(Panel::Letters); }}, up, down, space, hide, return_key});
     }
 }
 
