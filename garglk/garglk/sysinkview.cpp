@@ -54,7 +54,7 @@ struct Button {
     bool selected;  // the current tab
 };
 
-enum class Panel { Letters, Compass, Symbols, Hidden, Quit, Slots };
+enum class Panel { Letters, Words, Compass, Symbols, Hidden, Quit, Slots };
 
 constexpr int SLOTS = 8;
 
@@ -97,6 +97,10 @@ bool scrolled_back = false;
 
 Clock::time_point touch_start;
 bool touch_handled = false;
+
+// A common word was just added, so put a space before the next letter. It's not
+// typed right away, as deleting it would look like nothing happened.
+bool space_pending = false;
 
 std::string slot_title;
 std::vector<std::string> slot_paths;
@@ -145,6 +149,7 @@ void set_panel(Panel next)
 
 void press(glui32 key)
 {
+    space_pending = false;
     gli_input_handle_key(key);
     refresh_needed = true;
 }
@@ -291,7 +296,11 @@ int line_middle(int x, int y)
 void enter(glui32 key)
 {
     if (wants_command()) {
+        bool space = space_pending && is_letter(key);
         return_to_prompt();
+        if (space) {
+            press(' ');
+        }
     }
     press(key);
 }
@@ -383,7 +392,7 @@ void layout_tabs()
         return Key{label, 1, [target] { set_panel(target); }, false, panel == target};
     };
 
-    add_row(0, {tab("abc", Panel::Letters), tab("compass", Panel::Compass),
+    add_row(0, {tab("abc", Panel::Letters), tab("words", Panel::Words), tab("compass", Panel::Compass),
                 tab("123", Panel::Symbols), tab("hide", Panel::Hidden), tab("quit", Panel::Quit)});
 }
 
@@ -421,6 +430,30 @@ void layout_symbols()
     add_row(4, {{"Esc", 1.2, [] { press(keycode_Escape); }}, {"Tab", 1.2, [] { press(keycode_Tab); }},
                 {"Left", 1.2, [] { press(keycode_Left); }}, {"Right", 1.2, [] { press(keycode_Right); }},
                 {"space", 2.6, [] { enter(' '); }}, ENTER});
+}
+
+// Common words, to combine with words selected from the text.
+void layout_words()
+{
+    auto row = [](const std::vector<std::string> &words) {
+        std::vector<Key> keys;
+        for (const auto &word : words) {
+            keys.push_back({word, 1, [word] {
+                add_word({word.begin(), word.end()});
+                space_pending = true;
+            }});
+        }
+        return keys;
+    };
+
+    add_row(1, row({"examine", "take", "drop", "open", "close", "read"}));
+    add_row(2, row({"push", "pull", "turn", "unlock", "wear", "search"}));
+    add_row(3, row({"put", "give", "show", "ask", "talk to", "all"}));
+
+    auto last = row({"in", "on", "with", "to", "about"});
+    last.push_back({"Del", 1, [] { enter(keycode_DeleteWordLeft); }});
+    last.push_back({"Enter", 1.6, [] { enter(keycode_Return); }});
+    add_row(4, last);
 }
 
 void layout_compass()
@@ -474,6 +507,10 @@ void draw_panel()
     case Panel::Letters:
         layout_tabs();
         layout_letters();
+        break;
+    case Panel::Words:
+        layout_tabs();
+        layout_words();
         break;
     case Panel::Compass:
         layout_tabs();

@@ -4,7 +4,7 @@ An unofficial port of [Gargoyle](https://github.com/garglk/garglk), the interact
 player with nice typography, to PocketBook e-readers.
 
 - Proportional fonts, ligatures, smart quotes and justified text
-- On-screen keyboard, with a page of compass directions
+- On-screen keyboard, with pages of common words and compass directions
 - Hold a finger on a word in the text to add it to your command
 - Page buttons and taps turn the page
 - Eight save slots per game
@@ -34,8 +34,10 @@ games, in `applications/gargoyle/saves/`, are left alone.
 - **Tap** the left third of the text for the previous page, and the rest for the next page. The
   page buttons do the same.
 - **Hold** a word to add it to your command.
-- The top row switches between letters (**abc**), the **compass**, and digits and symbols
-  (**123**). **Hide** makes more room for the text.
+- The top row switches between letters (**abc**), common **words**, the **compass**, and digits and
+  symbols (**123**). **Hide** makes more room for the text.
+- With **words**, tapping *examine*, holding *drawbridge* in the text, and tapping **Enter** is a
+  whole command.
 - Gray keys, such as *look* and *N*, run a command right away.
 
 ## Settings
