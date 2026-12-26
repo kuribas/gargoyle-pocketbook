@@ -624,8 +624,11 @@ void win_textbuffer_redraw(window_t *win)
         // Transparent overlays fill only reverse-video runs below.
         if (!win->is_transparent()) {
             color = gli_override_bg.has_value() ? gli_window_color : win->bgcolor;
+            // Punctuation can stick out slightly past the right edge. Without a
+            // scrollbar there, nothing else would erase it.
+            int overhang = scroll_width(win) == 0 ? gli_tmarginx / 2 : 0;
             gli_draw_rect(x0 / GLI_SUBPIX, y,
-                    (x1 - x0) / GLI_SUBPIX, gli_leading,
+                    (x1 - x0) / GLI_SUBPIX + overhang, gli_leading,
                     color);
         }
 
