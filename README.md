@@ -5,6 +5,7 @@ player with nice typography, to PocketBook e-readers.
 
 - Proportional fonts, ligatures, smart quotes and justified text
 - On-screen keyboard with shortcuts for common commands
+- Hold a finger on a word in the text to add it to your command
 - Page buttons and taps turn the page
 - Eight save slots per game
 - Interpreters for Z-machine, Glulx, TADS, Hugo, ADRIFT, Alan, AGT and more
@@ -34,6 +35,7 @@ games, in `applications/gargoyle/saves/`, are left alone.
 
 - **Tap** the left third of the text for the previous page, and the rest for the next page. The
   page buttons do the same.
+- **Hold** a word to add it to your command.
 
 ## Settings
 

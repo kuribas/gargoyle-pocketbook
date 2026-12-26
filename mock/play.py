@@ -13,6 +13,7 @@ S={'@enter':(int(10.4*u),R[4]),'@123':(int(.7*u),R[4]),'@abc':(int(.7*u),R[4]),'
 for a in sys.argv[1:]:
     if a in S: print("tap %d %d"%S[a])
     elif a.startswith('@shot='): print("shot "+a[6:])
+    elif a[:6] in ('@hold=','@slow='): print(a[1:5]+" "+a[6:].replace(',',' '))
     elif a.startswith('@key='): print("key "+a[5:])
     else:
         for c in a: print("tap %d %d"%K[c])

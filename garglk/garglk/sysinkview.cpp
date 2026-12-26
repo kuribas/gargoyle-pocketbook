@@ -59,6 +59,9 @@ constexpr int SLOTS = 8;
 // After this many partial updates, do a full one to clear ghosting.
 constexpr int FULL_UPDATE_INTERVAL = 40;
 
+// How long a touch must last to select a word, if InkView doesn't say so first.
+constexpr auto LONG_TAP = std::chrono::milliseconds(600);
+
 const char *const TIMER_NAME = "glktimer";
 
 ifont *key_font;
@@ -81,6 +84,17 @@ int partial_updates = 0;
 
 glui32 timer_ms = 0;
 Clock::time_point timer_deadline;
+
+// Text selected in Gargoyle arrives through winclipstore().
+bool capturing = false;
+std::vector<glui32> captured;
+
+// Gargoyle asks for "more" both when there's unread text, and when the player
+// went back to an earlier page. This is set for the latter.
+bool scrolled_back = false;
+
+Clock::time_point touch_start;
+bool touch_handled = false;
 
 std::string slot_title;
 std::vector<std::string> slot_paths;
@@ -144,6 +158,9 @@ bool wants_any_key()
 
 void page_up()
 {
+    if (gli_focuswin != nullptr && !gli_focuswin->more_request) {
+        scrolled_back = true;
+    }
     press(keycode_PageUp);
 }
 
@@ -152,22 +169,146 @@ void page_down()
     press(wants_any_key() ? ' ' : keycode_PageDown);
 }
 
-void type(const std::string &text)
+// Is the game waiting for a command, with everything read?
+bool wants_command()
 {
-    for (unsigned char c : text) {
+    return gli_focuswin != nullptr &&
+        (gli_focuswin->line_request || gli_focuswin->line_request_uni) &&
+        (!gli_focuswin->more_request || scrolled_back);
+}
+
+// Go back to the prompt if an earlier page is showing, since keys would
+// otherwise only scroll.
+void return_to_prompt()
+{
+    if (gli_focuswin->type == wintype_TextBuffer && gli_focuswin->winbuffer()->scrollpos != 0) {
+        press(keycode_End);
+    }
+    scrolled_back = false;
+}
+
+void type(const std::vector<glui32> &text)
+{
+    for (auto c : text) {
         press(c);
     }
 }
 
+// Replace whatever was typed with a command, and run it. This only makes sense
+// at a prompt; otherwise each letter would answer a "press a key" request.
 void command(const std::string &text)
 {
-    // Commands only make sense at a prompt; otherwise each letter would be
-    // taken as a separate answer to a "press a key" request.
-    if (gli_focuswin != nullptr && (gli_focuswin->line_request || gli_focuswin->line_request_uni)) {
-        press(keycode_Escape); // clears whatever was typed so far
-        type(text);
+    if (wants_command()) {
+        return_to_prompt();
+        press(keycode_Escape);
+        type({text.begin(), text.end()});
         press(keycode_Return);
     }
+}
+
+// Add a word to the command being typed.
+void add_word(const std::vector<glui32> &word)
+{
+    if (word.empty() || !wants_command()) {
+        return;
+    }
+
+    return_to_prompt();
+    if (gli_focuswin->type == wintype_TextBuffer) {
+        const auto *dwin = gli_focuswin->winbuffer();
+        if (dwin->incurs > dwin->infence && dwin->chars[dwin->incurs - 1] != ' ') {
+            press(' ');
+        }
+    }
+    type(word);
+}
+
+bool is_letter(glui32 c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        // Everything past Latin-1's symbols, except general punctuation and
+        // Glk's special keys.
+        (c >= 0xc0 && c <= 0x10ffff && c != 0xd7 && c != 0xf7 && (c < 0x2000 || c > 0x206f));
+}
+
+// Selections run from space to space. Reduce that to a word as it'd be typed:
+// without surrounding punctuation, in lower case, and with plain apostrophes.
+std::vector<glui32> clean_word(const std::vector<glui32> &text)
+{
+    std::vector<glui32> best, word;
+
+    auto finish = [&best, &word] {
+        while (!word.empty() && !is_letter(word.back())) {
+            word.pop_back();
+        }
+        if (word.size() > best.size()) {
+            best = word;
+        }
+        word.clear();
+    };
+
+    for (auto c : text) {
+        if (c == 0x2019) {
+            c = '\'';
+        }
+        if ((c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7)) {
+            c += 0x20;
+        }
+
+        if (is_letter(c)) {
+            word.push_back(c);
+        } else if (c == '\'' || c == '-') {
+            // Part of a word, but not at its start.
+            if (!word.empty()) {
+                word.push_back(c);
+            }
+        } else {
+            // Words joined by a dash or slash: keep the longest.
+            finish();
+        }
+    }
+    finish();
+
+    return best;
+}
+
+// Selections only register in the middle half of a line, so move to the middle
+// of the line that was touched.
+int line_middle(int x, int y)
+{
+    for (window_t *win = gli_window_iterate_treeorder(nullptr); win != nullptr; win = gli_window_iterate_treeorder(win)) {
+        int top = win->bbox.y0 + gli_tmarginy;
+        if (win->type == wintype_TextBuffer && x >= win->bbox.x0 && x < win->bbox.x1 && y >= top && y < win->bbox.y1) {
+            return top + (y - top) / gli_leading * gli_leading + gli_leading / 2;
+        }
+    }
+    return y;
+}
+
+std::vector<glui32> word_at(int x, int y)
+{
+    std::vector<glui32> word;
+
+    y = line_middle(x, y);
+
+    // A finger isn't precise: if this is a space, try to either side.
+    for (int dx : {0, -gli_leading / 4, gli_leading / 4}) {
+        captured.clear();
+        capturing = true;
+        gli_click_selection(x + dx, y, SelectionGranularity::Word);
+        capturing = false;
+
+        word = clean_word(captured);
+        if (!word.empty()) {
+            break;
+        }
+    }
+
+    gli_clear_selection();
+    gli_copyselect = false;
+    refresh_needed = true;
+
+    return word;
 }
 
 // Add a row of buttons. Widths are relative to each other.
@@ -406,6 +547,10 @@ void refresh()
         gli_drawselect = false;
     }
 
+    if (gli_focuswin == nullptr || !gli_focuswin->more_request) {
+        scrolled_back = false;
+    }
+
     refresh_needed = false;
     blit();
 }
@@ -420,6 +565,12 @@ bool wants_mouse()
     return false;
 }
 
+// Is this a place where touching means something for the story?
+bool in_text(int y)
+{
+    return panel != Panel::Slots && panel != Panel::Quit && y < text_height();
+}
+
 void tap(int x, int y)
 {
     for (const auto &button : buttons) {
@@ -431,8 +582,7 @@ void tap(int x, int y)
         }
     }
 
-    // A modal panel is waiting for an answer.
-    if (panel == Panel::Slots || panel == Panel::Quit || y >= text_height()) {
+    if (!in_text(y)) {
         return;
     }
 
@@ -447,6 +597,17 @@ void tap(int x, int y)
     }
 }
 
+// Returns whether the touch was used, i.e. shouldn't count as a tap as well.
+bool long_tap(int x, int y)
+{
+    if (!in_text(y) || !wants_command()) {
+        return false;
+    }
+
+    add_word(word_at(x, y));
+    return true;
+}
+
 int handler(int type, int par1, int par2)
 {
     switch (type) {
@@ -457,8 +618,25 @@ int handler(int type, int par1, int par2)
         refresh_needed = true;
         return 0;
 
+    case EVT_POINTERDOWN:
+        touch_start = Clock::now();
+        touch_handled = false;
+        return 1;
+
+    case EVT_POINTERLONG:
+        if (!touch_handled) {
+            touch_handled = long_tap(par1, par2);
+        }
+        return 1;
+
     case EVT_POINTERUP:
-        tap(par1, par2);
+        if (!touch_handled && Clock::now() - touch_start >= LONG_TAP) {
+            touch_handled = long_tap(par1, par2);
+        }
+        if (!touch_handled) {
+            tap(par1, par2);
+        }
+        touch_handled = true;
         return 1;
 
     case EVT_KEYPRESS:
@@ -630,8 +808,11 @@ std::string garglk::winsavefile(const char *prompt, FileFilter filter)
     return choose_slot(Format("Save: {}", prompt), filter, true);
 }
 
-void winclipstore(const std::vector<glui32> &)
+void winclipstore(const std::vector<glui32> &text)
 {
+    if (capturing) {
+        captured = text;
+    }
 }
 
 void gli_edit_config()
