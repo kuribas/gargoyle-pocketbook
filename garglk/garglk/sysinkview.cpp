@@ -142,6 +142,11 @@ bool wants_any_key()
         (gli_focuswin->type != wintype_TextBuffer || gli_focuswin->winbuffer()->scrollpos == 0);
 }
 
+void page_up()
+{
+    press(keycode_PageUp);
+}
+
 void page_down()
 {
     press(wants_any_key() ? ' ' : keycode_PageDown);
@@ -435,6 +440,8 @@ void tap(int x, int y)
         gli_input_handle_click(x, y, 1);
         gli_copyselect = false;
         refresh_needed = true;
+    } else if (x < ScreenWidth() / 3) {
+        page_up();
     } else {
         page_down();
     }
@@ -459,7 +466,7 @@ int handler(int type, int par1, int par2)
         case IV_KEY_PREV:
         case IV_KEY_PREV2:
             if (panel != Panel::Slots) {
-                press(keycode_PageUp);
+                page_up();
             }
             return 1;
         case IV_KEY_NEXT:

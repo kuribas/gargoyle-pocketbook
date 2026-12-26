@@ -30,6 +30,11 @@ To quit a game, tap **123** and then **Quit**.
 Upgrading replaces `applications/gargoyle/garglk.ini`, so keep a copy if you changed it. Saved
 games, in `applications/gargoyle/saves/`, are left alone.
 
+## Controls
+
+- **Tap** the left third of the text for the previous page, and the rest for the next page. The
+  page buttons do the same.
+
 ## Settings
 
 Edit `applications/gargoyle/garglk.ini`. The most useful settings are `propsize` (text size),
