@@ -10,8 +10,15 @@ cd "$dir" || exit 1
 exec 2>"$dir/log.txt"
 
 while :; do
+    # The picker remembers the folder of the last game here.
+    games=$(head -n 1 games-folder.txt 2>/dev/null | tr -d '\r')
+    if [ -z "$games" ]; then
+        games="$root/Interactive Fiction"
+        mkdir -p "$games"
+    fi
+
     rm -f "$choice"
-    ./gargoyle --pick "$root/Interactive Fiction" "$choice"
+    ./gargoyle --pick "$root" "$games" "$choice"
     [ -s "$choice" ] || break
     ./gargoyle "$(cat "$choice")"
     echo "interpreter exit status: $?" >&2

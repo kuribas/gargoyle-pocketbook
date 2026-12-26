@@ -7,8 +7,9 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
-// gargoyle --pick DIR OUT   show the games in DIR; write the chosen path to OUT
-// gargoyle STORY            replace this process with STORY's interpreter
+// gargoyle --pick ROOT DIR OUT   choose a game, starting in DIR and staying within
+//                                ROOT; write its path to OUT
+// gargoyle STORY                 replace this process with STORY's interpreter
 //
 // These are separate runs (see gargoyle.app) so that a process never has to
 // give up the InkView screen to another one while it's still running.
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <set>
@@ -42,10 +44,17 @@ const std::set<std::string> game_extensions = {
     ".z5", ".z6", ".z7", ".z8", ".zlb", ".zblorb", ".saga", ".plus", ".tay",
 };
 
-std::string games_dir, out_path, message;
-std::vector<std::filesystem::path> games;
+struct Item {
+    std::string label;
+    bool bold;
+    std::function<void()> action;
+};
+
+std::filesystem::path root, dir, out_path;
+std::string title, message;
+std::vector<Item> items;
 std::size_t page = 0;
-ifont *title_font, *font;
+ifont *title_font, *bold_font, *font;
 
 std::string message_path()
 {
@@ -55,22 +64,67 @@ std::string message_path()
 int row_height() { return ScreenHeight() / 14; }
 int list_top() { return row_height() * 2; }
 std::size_t rows() { return 10; }
-std::size_t pages() { return std::max<std::size_t>(1, (games.size() + rows() - 1) / rows()); }
+std::size_t pages() { return std::max<std::size_t>(1, (items.size() + rows() - 1) / rows()); }
 
-void find_games()
+void draw();
+void browse(const std::filesystem::path &path);
+
+std::string display_name(const std::filesystem::path &path)
 {
+    auto name = path.string();
+    std::replace(name.begin(), name.end(), '_', ' ');
+    return name;
+}
+
+void start(const std::filesystem::path &game)
+{
+    std::ofstream(out_path) << game.string() << '\n';
+    // Start here next time.
+    std::ofstream(garglk::windatadir() + "/games-folder.txt") << dir.string() << '\n';
+    CloseApp();
+}
+
+void browse(const std::filesystem::path &path)
+{
+    std::vector<std::filesystem::path> folders, games;
     std::error_code ec;
-    std::filesystem::create_directories(games_dir, ec);
-    for (std::filesystem::recursive_directory_iterator it(games_dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
-            !ec && it != end; it.increment(ec)) {
+
+    for (std::filesystem::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code type_ec;
-        if (it->is_regular_file(type_ec) && game_extensions.count(garglk::downcase(it->path().extension().string())) != 0) {
+        auto name = it->path().filename().string();
+        if (it->is_directory(type_ec)) {
+            // These are PocketBook's own, and Windows'.
+            if (name[0] != '.' && name != "system" && name != "applications" && name != "System Volume Information") {
+                folders.push_back(it->path());
+            }
+        } else if (game_extensions.count(garglk::downcase(it->path().extension().string())) != 0) {
             games.push_back(it->path());
         }
     }
-    std::sort(games.begin(), games.end(), [](const auto &a, const auto &b) {
+
+    auto by_name = [](const auto &a, const auto &b) {
         return garglk::downcase(a.filename().string()) < garglk::downcase(b.filename().string());
-    });
+    };
+    std::sort(folders.begin(), folders.end(), by_name);
+    std::sort(games.begin(), games.end(), by_name);
+
+    dir = path;
+    title = path == root ? "Interactive fiction" : display_name(path.filename());
+    page = 0;
+    items.clear();
+    if (path != root) {
+        items.push_back({"..  (back to " + (path.parent_path() == root ? "main folder" : display_name(path.parent_path().filename())) + ")",
+                true, [path] { browse(path.parent_path()); draw(); }});
+    }
+    for (const auto &folder : folders) {
+        items.push_back({display_name(folder.filename()) + " /", true, [folder] { browse(folder); draw(); }});
+    }
+    for (const auto &game : games) {
+        items.push_back({display_name(game.stem()), false, [game] { start(game); }});
+    }
+    if (games.empty()) {
+        items.push_back({"(no games here)", false, [] {}});
+    }
 }
 
 void draw()
@@ -79,25 +133,29 @@ void draw()
 
     ClearScreen();
     SetFont(title_font, BLACK);
-    DrawTextRect(margin, 0, w - margin * 2, rh * 2, "Interactive Fiction", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawTextRect(margin, 0, w - margin * 2, rh * 2, message.empty() ? title.c_str() : "Problem", ALIGN_LEFT | VALIGN_MIDDLE);
     FillArea(margin, list_top() - 2, w - margin * 2, 2, BLACK);
 
-    SetFont(font, BLACK);
-    if (!message.empty() || games.empty()) {
-        auto text = !message.empty() ? message : Format("No games found.\n\nCopy game files to {} over USB, then open Gargoyle again.", games_dir);
-        DrawTextRect(margin, list_top() + rh, w - margin * 2, rh * 6, text.c_str(), ALIGN_LEFT | VALIGN_TOP);
+    if (!message.empty()) {
+        SetFont(font, BLACK);
+        DrawTextRect(margin, list_top() + rh, w - margin * 2, rh * 6, message.c_str(), ALIGN_LEFT | VALIGN_TOP);
     } else {
-        for (std::size_t i = 0; i < rows() && page * rows() + i < games.size(); i++) {
+        for (std::size_t i = 0; i < rows() && page * rows() + i < items.size(); i++) {
+            const auto &item = items[page * rows() + i];
             int y = list_top() + i * rh;
-            auto name = games[page * rows() + i].stem().string();
-            std::replace(name.begin(), name.end(), '_', ' ');
-            DrawTextRect(margin, y, w - margin * 2, rh, name.c_str(), ALIGN_LEFT | VALIGN_MIDDLE);
+            SetFont(item.bold ? bold_font : font, BLACK);
+            DrawTextRect(margin, y, w - margin * 2, rh, item.label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE);
             FillArea(margin, y + rh - 1, w - margin * 2, 1, LGRAY);
         }
     }
 
     const int y = ScreenHeight() - rh * 3 / 2;
-    const std::vector<std::string> labels = {"Previous", message.empty() ? Format("{} / {}", page + 1, pages()) : "OK", "Next", "Exit"};
+    std::vector<std::string> labels = {"", "OK", "", ""};
+    if (message.empty()) {
+        labels = {page > 0 ? "Previous" : "", pages() > 1 ? Format("{} / {}", page + 1, pages()) : "",
+                  page + 1 < pages() ? "Next" : "", "Exit"};
+    }
+    SetFont(font, BLACK);
     for (std::size_t i = 0; i < labels.size(); i++) {
         DrawTextRect(w * i / labels.size(), y, w / labels.size(), rh, labels[i].c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
     }
@@ -106,7 +164,7 @@ void draw()
 
 void turn(int by)
 {
-    if ((by < 0 && page > 0) || (by > 0 && page + 1 < pages())) {
+    if (message.empty() && ((by < 0 && page > 0) || (by > 0 && page + 1 < pages()))) {
         page += by;
         draw();
     }
@@ -127,9 +185,10 @@ void tap(int x, int y)
     } else if (y >= list_top()) {
         std::size_t row = (y - list_top()) / row_height();
         std::size_t i = page * rows() + row;
-        if (row < rows() && i < games.size()) {
-            std::ofstream(out_path) << games[i].string();
-            CloseApp();
+        if (row < rows() && i < items.size()) {
+            // The action may rebuild the list.
+            auto action = items[i].action;
+            action();
         }
     }
 }
@@ -140,6 +199,7 @@ int handler(int type, int par1, int par2)
     case EVT_INIT:
         SetPanelType(PANEL_DISABLED);
         title_font = OpenFont(DEFAULTFONTB, ScreenHeight() / 30, 1);
+        bold_font = OpenFont(DEFAULTFONTB, ScreenHeight() / 40, 1);
         font = OpenFont(DEFAULTFONT, ScreenHeight() / 40, 1);
         return 0;
     case EVT_SHOW:
@@ -163,6 +223,13 @@ int handler(int type, int par1, int par2)
     default:
         return 0;
     }
+}
+
+// Is path inside root, or root itself?
+bool within_root(const std::filesystem::path &path)
+{
+    auto relative = path.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
 }
 
 }
@@ -193,20 +260,23 @@ bool garglk::winterp(const std::string &exe, const std::vector<std::string> &fla
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && std::string(argv[1]) == "--pick") {
-        games_dir = argv[2];
-        out_path = argv[3];
+    if (argc == 5 && std::string(argv[1]) == "--pick") {
+        root = argv[2];
+        std::filesystem::path start_dir = std::filesystem::path(argv[3]).lexically_normal();
+        out_path = argv[4];
+
         std::ifstream f(message_path());
         message.assign(std::istreambuf_iterator<char>(f), {});
         std::error_code ec;
         std::filesystem::remove(message_path(), ec);
-        find_games();
+
+        browse(within_root(start_dir) && std::filesystem::is_directory(start_dir, ec) ? start_dir : root);
         InkViewMain(handler);
         return 0;
     }
 
     if (argc != 2) {
-        std::cerr << "usage: gargoyle STORY | gargoyle --pick DIR OUT" << std::endl;
+        std::cerr << "usage: gargoyle STORY | gargoyle --pick ROOT DIR OUT" << std::endl;
         return 1;
     }
 

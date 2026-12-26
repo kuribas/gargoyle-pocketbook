@@ -23,7 +23,8 @@ Only Z-machine and Glulx games have been tried so far. There is no sound.
 
 1. Download `gargoyle-pocketbook.zip` from the releases page and unzip it into the reader's main
    folder. This adds `gargoyle.app` and `gargoyle/` to `applications/`.
-2. Put games in a folder named `Interactive Fiction` in the main folder.
+2. Put games in any folder on the reader. Gargoyle starts in `Interactive Fiction` in the main
+   folder, and after that in the folder of the last game you played.
 3. Eject the reader and open `gargoyle` from Apps.
 
 Upgrading replaces `applications/gargoyle/garglk.ini`, so keep a copy if you changed it. Saved
