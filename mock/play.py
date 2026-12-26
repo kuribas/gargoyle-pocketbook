@@ -6,10 +6,12 @@ K={}
 for i,c in enumerate("qwertyuiop"): K[c]=(int((i+.5)*107.2),R[1])
 for i,c in enumerate("asdfghjkl"): K[c]=(int((i+.5)*1072/10.5),R[2])
 for i,c in enumerate("zxcvbnm,."): K[c]=(int((i+2)*1072/10.5),R[3])
-u=1072/11.4
-K[' ']=(int(5.9*u),R[4])
-S={'@enter':(int(10.4*u),R[4]),'@123':(int(.7*u),R[4]),'@abc':(int(.7*u),R[4]),'@hide':(int(8.6*u),R[4]),'@tap':(500,500),
-   '@look':(60,R[0]),'@left':(150,500),'@quit':(70,R[0]),'@quityes':(260,R[3]),'@quitno':(800,R[3]),'@slot1':(260,R[0]),'@slot2':(800,R[0]),'@cancel':(500,R[4])}
+K[' ']=(560,R[4])
+TABS=['@abc','@compass','@123','@hide','@quit']
+S={t:(int((i+.5)*1072/5),R[0]) for i,t in enumerate(TABS)}
+S.update({'@enter':(958,R[4]),'@tap':(500,500),'@left':(150,500),'@quityes':(260,R[3]),'@quitno':(800,R[3]),
+   '@slot1':(260,R[0]),'@slot2':(800,R[0]),'@cancel':(500,R[4]),
+   '@N':(268,R[1]),'@SE':(446,R[3]),'@look':(804,R[1]),'@undo':(982,R[1])})
 for a in sys.argv[1:]:
     if a in S: print("tap %d %d"%S[a])
     elif a.startswith('@shot='): print("shot "+a[6:])

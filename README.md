@@ -4,7 +4,7 @@ An unofficial port of [Gargoyle](https://github.com/garglk/garglk), the interact
 player with nice typography, to PocketBook e-readers.
 
 - Proportional fonts, ligatures, smart quotes and justified text
-- On-screen keyboard with shortcuts for common commands
+- On-screen keyboard, with a page of compass directions
 - Hold a finger on a word in the text to add it to your command
 - Page buttons and taps turn the page
 - Eight save slots per game
@@ -26,8 +26,6 @@ Only Z-machine and Glulx games have been tried so far. There is no sound.
 2. Put games in a folder named `Interactive Fiction` in the main folder.
 3. Eject the reader and open `gargoyle` from Apps.
 
-To quit a game, tap **123** and then **Quit**.
-
 Upgrading replaces `applications/gargoyle/garglk.ini`, so keep a copy if you changed it. Saved
 games, in `applications/gargoyle/saves/`, are left alone.
 
@@ -36,6 +34,9 @@ games, in `applications/gargoyle/saves/`, are left alone.
 - **Tap** the left third of the text for the previous page, and the rest for the next page. The
   page buttons do the same.
 - **Hold** a word to add it to your command.
+- The top row switches between letters (**abc**), the **compass**, and digits and symbols
+  (**123**). **Hide** makes more room for the text.
+- Gray keys, such as *look* and *N*, run a command right away.
 
 ## Settings
 

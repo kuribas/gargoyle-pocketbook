@@ -50,9 +50,11 @@ struct Button {
     int x, y, w, h;
     std::string label;
     std::function<void()> action;
+    bool immediate; // runs a whole command, rather than adding to the input
+    bool selected;  // the current tab
 };
 
-enum class Panel { Letters, Symbols, Hidden, Quit, Slots };
+enum class Panel { Letters, Compass, Symbols, Hidden, Quit, Slots };
 
 constexpr int SLOTS = 8;
 
@@ -124,7 +126,7 @@ void set_panel(Panel next)
     int old_height = text_height();
 
     panel = next;
-    if (next == Panel::Letters || next == Panel::Symbols) {
+    if (next != Panel::Hidden && next != Panel::Quit && next != Panel::Slots) {
         keyboard = next;
     }
 
@@ -325,6 +327,8 @@ struct Key {
     std::string label;
     double width;
     std::function<void()> action;
+    bool immediate = false;
+    bool selected = false;
 };
 
 void add_row(int row, const std::vector<Key> &keys)
@@ -341,7 +345,7 @@ void add_row(int row, const std::vector<Key> &keys)
         int x0 = x * ScreenWidth() / total;
         x += key.width;
         int x1 = x * ScreenWidth() / total;
-        buttons.push_back({x0, y, x1 - x0, h, key.label, key.action});
+        buttons.push_back({x0, y, x1 - x0, h, key.label, key.action, key.immediate, key.selected});
     }
 }
 
@@ -354,7 +358,13 @@ Key letter(char c)
             shifted = false;
             set_panel(Panel::Letters);
         }
-    }};
+    }, false};
+}
+
+// A key that runs a command.
+Key command_key(const std::string &label, const std::string &text)
+{
+    return {label, 1, [text] { command(text); }, true};
 }
 
 std::vector<Key> letters(const std::string &chars)
@@ -366,51 +376,64 @@ std::vector<Key> letters(const std::string &chars)
     return keys;
 }
 
-void layout_keyboard()
+// The row at the top of every keyboard, to switch between them.
+void layout_tabs()
 {
-    auto cmd = [](const char *label, const char *text) {
-        return Key{label, 1, [text] { command(text); }};
+    auto tab = [](const char *label, Panel target) {
+        return Key{label, 1, [target] { set_panel(target); }, false, panel == target};
     };
 
-    const Key backspace = {"Del", 1.5, [] { enter(keycode_Delete); }};
-    const Key return_key = {"Enter", 2, [] { enter(keycode_Return); }};
-    const Key hide = {"Hide", 1.5, [] { set_panel(Panel::Hidden); }};
-    const Key space = {"space", 4, [] { enter(' '); }};
-    const Key up = {"Up", 1.2, [] { press(keycode_Up); }};
-    const Key down = {"Down", 1.2, [] { press(keycode_Down); }};
+    add_row(0, {tab("abc", Panel::Letters), tab("compass", Panel::Compass),
+                tab("123", Panel::Symbols), tab("hide", Panel::Hidden), tab("quit", Panel::Quit)});
+}
 
-    if (panel == Panel::Letters) {
-        add_row(0, {cmd("look", "look"), cmd("inv", "inventory"), cmd("N", "north"), cmd("S", "south"),
-                    cmd("E", "east"), cmd("W", "west"), cmd("up", "up"), cmd("dn", "down"), cmd("undo", "undo")});
-        add_row(1, letters("qwertyuiop"));
+const Key BACKSPACE = {"Del", 1.5, [] { enter(keycode_Delete); }};
+const Key ENTER = {"Enter", 2, [] { enter(keycode_Return); }};
 
-        auto row = letters("asdfghjkl");
-        row.push_back(backspace);
-        add_row(2, row);
+void layout_letters()
+{
+    add_row(1, letters("qwertyuiop"));
 
-        row = letters("zxcvbnm,.");
-        row.insert(row.begin(), {shifted ? "SHIFT" : "Shift", 1.5, [] {
-            shifted = !shifted;
-            set_panel(Panel::Letters);
-        }});
-        add_row(3, row);
+    auto row = letters("asdfghjkl");
+    row.push_back(BACKSPACE);
+    add_row(2, row);
 
-        add_row(4, {{"123", 1.5, [] { set_panel(Panel::Symbols); }}, up, down, space, hide, return_key});
-    } else {
-        add_row(0, {{"Quit", 1, [] { set_panel(Panel::Quit); }},
-                    {"Esc", 1, [] { press(keycode_Escape); }},
-                    {"Tab", 1, [] { press(keycode_Tab); }},
-                    {"Left", 1, [] { press(keycode_Left); }},
-                    {"Right", 1, [] { press(keycode_Right); }},
-                    {"Home", 1, [] { press(keycode_Home); }},
-                    {"End", 1, [] { press(keycode_End); }}});
-        add_row(1, letters("1234567890"));
-        auto row = letters("-/:;()&\"'");
-        row.push_back(backspace);
-        add_row(2, row);
-        add_row(3, letters("?!#%*+=<>@,."));
-        add_row(4, {{"abc", 1.5, [] { set_panel(Panel::Letters); }}, up, down, space, hide, return_key});
-    }
+    row = letters("zxcvbnm,.");
+    row.insert(row.begin(), {shifted ? "SHIFT" : "Shift", 1.5, [] {
+        shifted = !shifted;
+        set_panel(Panel::Letters);
+    }});
+    add_row(3, row);
+
+    add_row(4, {{"Up", 1.2, [] { press(keycode_Up); }}, {"Down", 1.2, [] { press(keycode_Down); }},
+                {"space", 5, [] { enter(' '); }}, ENTER});
+}
+
+void layout_symbols()
+{
+    add_row(1, letters("1234567890"));
+
+    auto row = letters("-/:;()&\"'");
+    row.push_back(BACKSPACE);
+    add_row(2, row);
+
+    add_row(3, letters("?!#%*+=<>@,."));
+    add_row(4, {{"Esc", 1.2, [] { press(keycode_Escape); }}, {"Tab", 1.2, [] { press(keycode_Tab); }},
+                {"Left", 1.2, [] { press(keycode_Left); }}, {"Right", 1.2, [] { press(keycode_Right); }},
+                {"space", 2.6, [] { enter(' '); }}, ENTER});
+}
+
+void layout_compass()
+{
+    add_row(1, {command_key("NW", "northwest"), command_key("N", "north"), command_key("NE", "northeast"),
+                command_key("up", "up"), command_key("look", "look"), command_key("undo", "undo")});
+    add_row(2, {command_key("W", "west"), {"", 1, [] {}}, command_key("E", "east"),
+                command_key("down", "down"), command_key("inventory", "inventory"), command_key("save", "save")});
+    add_row(3, {command_key("SW", "southwest"), command_key("S", "south"), command_key("SE", "southeast"),
+                command_key("in", "in"), command_key("wait", "wait"), command_key("restore", "restore")});
+    add_row(4, {command_key("yes", "yes"), command_key("no", "no"), command_key("again", "again"),
+                command_key("out", "out"), {"Del", 1, [] { enter(keycode_DeleteWordLeft); }},
+                {"Enter", 1, [] { enter(keycode_Return); }}});
 }
 
 std::string slot_label(int i)
@@ -449,11 +472,19 @@ void draw_panel()
 
     switch (panel) {
     case Panel::Letters:
+        layout_tabs();
+        layout_letters();
+        break;
+    case Panel::Compass:
+        layout_tabs();
+        layout_compass();
+        break;
     case Panel::Symbols:
-        layout_keyboard();
+        layout_tabs();
+        layout_symbols();
         break;
     case Panel::Hidden:
-        buttons.push_back({0, text_height(), ScreenWidth(), panel_height(), "Show keyboard", [] { set_panel(keyboard); }});
+        buttons.push_back({0, text_height(), ScreenWidth(), panel_height(), "Show keyboard", [] { set_panel(keyboard); }, false, false});
         break;
     case Panel::Quit:
         add_row(1, {{"Quit the game? Unsaved progress will be lost.", 1, [] {}}});
@@ -468,8 +499,17 @@ void draw_panel()
     FillArea(0, text_height(), ScreenWidth(), 2, BLACK);
 
     for (const auto &button : buttons) {
+        if (button.label.empty()) {
+            continue;
+        }
+        if (button.immediate || button.selected) {
+            FillArea(button.x + 2, button.y + 4, button.w - 4, button.h - 6, button.selected ? BLACK : 0xdddddd);
+        }
         DrawRect(button.x + 2, button.y + 4, button.w - 4, button.h - 6, LGRAY);
-        SetFont(button.label.size() > 1 ? small_font : key_font, BLACK);
+
+        // Single characters and compass points are easy to read at a large size.
+        bool large = button.label.size() == 1 || (button.label.size() == 2 && button.label[1] < 'a');
+        SetFont(large ? key_font : small_font, button.selected ? WHITE : BLACK);
         DrawTextRect(button.x + 2, button.y + 4, button.w - 4, button.h - 6, button.label.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
     }
 }
