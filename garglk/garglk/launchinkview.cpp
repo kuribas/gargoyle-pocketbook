@@ -8,7 +8,8 @@
 // (at your option) any later version.
 
 // gargoyle --pick ROOT DIR OUT   choose a game, starting in DIR and staying within
-//                                ROOT; write its path to OUT
+//                                ROOT; write its path to OUT, and on the next line
+//                                the saved game to continue from, if any
 // gargoyle STORY                 replace this process with STORY's interpreter
 //
 // These are separate runs (see gargoyle.app) so that a process never has to
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -24,8 +26,10 @@
 #include <set>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <inkview.h>
@@ -44,6 +48,9 @@ const std::set<std::string> game_extensions = {
     ".z5", ".z6", ".z7", ".z8", ".zlb", ".zblorb", ".saga", ".plus", ".tay",
 };
 
+// This many save slots are offered by sysinkview.cpp.
+constexpr int SLOTS = 8;
+
 struct Item {
     std::string label;
     bool bold;
@@ -54,6 +61,7 @@ std::filesystem::path root, dir, out_path;
 std::string title, message;
 std::vector<Item> items;
 std::size_t page = 0;
+bool choosing_save = false;
 ifont *title_font, *bold_font, *font;
 
 std::string message_path()
@@ -76,12 +84,53 @@ std::string display_name(const std::filesystem::path &path)
     return name;
 }
 
-void start(const std::filesystem::path &game)
+void start(const std::filesystem::path &game, const std::string &save)
 {
-    std::ofstream(out_path) << game.string() << '\n';
+    std::ofstream(out_path) << game.string() << '\n' << save << '\n';
     // Start here next time.
     std::ofstream(garglk::windatadir() + "/games-folder.txt") << dir.string() << '\n';
     CloseApp();
+}
+
+// The names match those made by choose_slot() in sysinkview.cpp.
+std::vector<std::pair<std::time_t, std::string>> find_saves(const std::filesystem::path &game)
+{
+    const char *env = std::getenv("GARGLK_SAVE_DIR");
+    std::string save_dir = env != nullptr ? env : garglk::windatadir() + "/saves";
+
+    std::vector<std::pair<std::time_t, std::string>> saves;
+    for (int i = 1; i <= SLOTS; i++) {
+        auto path = Format("{}/{}-{}.glksave", save_dir, game.stem().string(), i);
+        struct stat st;
+        if (stat(path.c_str(), &st) == 0) {
+            saves.emplace_back(st.st_mtime, path);
+        }
+    }
+    std::sort(saves.rbegin(), saves.rend()); // newest first
+    return saves;
+}
+
+void choose_save(const std::filesystem::path &game)
+{
+    auto saves = find_saves(game);
+    if (saves.empty()) {
+        start(game, "");
+        return;
+    }
+
+    choosing_save = true;
+    title = display_name(game.stem());
+    page = 0;
+    items.clear();
+    for (const auto &[time, path] : saves) {
+        char date[64];
+        std::strftime(date, sizeof date, "%d %b %Y, %H:%M", std::localtime(&time));
+        auto stem = std::filesystem::path(path).stem().string();
+        items.push_back({Format("Continue from slot {}: {}", stem.substr(stem.rfind('-') + 1), date), false,
+                [game, path = path] { start(game, path); }});
+    }
+    items.push_back({"Start from the beginning", false, [game] { start(game, ""); }});
+    draw();
 }
 
 void browse(const std::filesystem::path &path)
@@ -109,6 +158,7 @@ void browse(const std::filesystem::path &path)
     std::sort(games.begin(), games.end(), by_name);
 
     dir = path;
+    choosing_save = false;
     title = path == root ? "Interactive fiction" : display_name(path.filename());
     page = 0;
     items.clear();
@@ -120,7 +170,7 @@ void browse(const std::filesystem::path &path)
         items.push_back({display_name(folder.filename()) + " /", true, [folder] { browse(folder); draw(); }});
     }
     for (const auto &game : games) {
-        items.push_back({display_name(game.stem()), false, [game] { start(game); }});
+        items.push_back({display_name(game.stem()), false, [game] { choose_save(game); }});
     }
     if (games.empty()) {
         items.push_back({"(no games here)", false, [] {}});
@@ -153,7 +203,7 @@ void draw()
     std::vector<std::string> labels = {"", "OK", "", ""};
     if (message.empty()) {
         labels = {page > 0 ? "Previous" : "", pages() > 1 ? Format("{} / {}", page + 1, pages()) : "",
-                  page + 1 < pages() ? "Next" : "", "Exit"};
+                  page + 1 < pages() ? "Next" : "", choosing_save ? "Back" : "Exit"};
     }
     SetFont(font, BLACK);
     for (std::size_t i = 0; i < labels.size(); i++) {
@@ -170,6 +220,16 @@ void turn(int by)
     }
 }
 
+void back()
+{
+    if (choosing_save) {
+        browse(dir);
+        draw();
+    } else {
+        CloseApp();
+    }
+}
+
 void tap(int x, int y)
 {
     if (!message.empty()) {
@@ -179,7 +239,7 @@ void tap(int x, int y)
         switch (x * 4 / ScreenWidth()) {
         case 0: turn(-1); break;
         case 2: turn(1); break;
-        case 3: CloseApp(); break;
+        case 3: back(); break;
         default: break;
         }
     } else if (y >= list_top()) {
@@ -216,7 +276,7 @@ int handler(int type, int par1, int par2)
             turn(1);
             return 1;
         } else if (par1 == IV_KEY_BACK) {
-            CloseApp();
+            back();
             return 1;
         }
         return 0;

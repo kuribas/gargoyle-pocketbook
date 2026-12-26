@@ -102,6 +102,13 @@ bool touch_handled = false;
 // typed right away, as deleting it would look like nothing happened.
 bool space_pending = false;
 
+// A saved game to load at startup, from $GARGLK_RESTORE. Interpreters have no
+// option for this, so it's done like a player would: skip to the first prompt,
+// and enter "restore". Nothing is shown meanwhile.
+std::string restore_path;
+int restore_steps = 0;
+bool restore_entered = false;
+
 std::string slot_title;
 std::vector<std::string> slot_paths;
 bool slot_saving;
@@ -638,7 +645,36 @@ void refresh()
     }
 
     refresh_needed = false;
-    blit();
+    if (restore_path.empty()) {
+        blit();
+    }
+}
+
+void end_restore()
+{
+    restore_path.clear();
+    refresh_needed = true;
+}
+
+// Take the next step of loading a game at startup. Returns whether it did
+// something, in which case there might be a new Glk event.
+bool restore_step()
+{
+    if (restore_path.empty()) {
+        return false;
+    }
+
+    // Give up if the game doesn't understand, or isn't getting anywhere.
+    if (gli_focuswin == nullptr || ++restore_steps > 50 || (restore_entered && wants_command())) {
+        end_restore();
+    } else if (wants_command()) {
+        restore_entered = true;
+        command("restore");
+    } else {
+        page_down();
+    }
+
+    return true;
 }
 
 bool wants_mouse()
@@ -886,6 +922,11 @@ void winexit()
 
 std::string garglk::winopenfile(const char *prompt, FileFilter filter)
 {
+    if (filter == FileFilter::Save && !restore_path.empty()) {
+        auto path = restore_path;
+        end_restore();
+        return path;
+    }
     return choose_slot(Format("Open: {}", prompt), filter, false);
 }
 
@@ -912,6 +953,11 @@ void wininit()
 
     key_font = OpenFont(DEFAULTFONT, ScreenHeight() / 36, 1);
     small_font = OpenFont(DEFAULTFONT, ScreenHeight() / 50, 1);
+
+    const char *restore = std::getenv("GARGLK_RESTORE");
+    if (restore != nullptr) {
+        restore_path = restore;
+    }
 
     PrepareForLoop(handler);
 }
@@ -991,7 +1037,9 @@ void gli_select(event_t *event, bool polled)
                 refresh();
             }
 
-            process_events();
+            if (!restore_step()) {
+                process_events();
+            }
             gli_dispatch_event(event, polled);
         }
     }

@@ -20,7 +20,7 @@ while :; do
     rm -f "$choice"
     ./gargoyle --pick "$root" "$games" "$choice"
     [ -s "$choice" ] || break
-    ./gargoyle "$(cat "$choice")"
+    GARGLK_RESTORE=$(sed -n 2p "$choice") ./gargoyle "$(sed -n 1p "$choice")"
     echo "interpreter exit status: $?" >&2
 done
 rm -f "$choice"

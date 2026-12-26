@@ -7,7 +7,7 @@ player with nice typography, to PocketBook e-readers.
 - On-screen keyboard, with pages of common words and compass directions
 - Hold a finger on a word in the text to add it to your command
 - Page buttons and taps turn the page
-- Eight save slots per game
+- Eight save slots per game, and a menu to continue from one when opening a game
 - Interpreters for Z-machine, Glulx, TADS, Hugo, ADRIFT, Alan, AGT and more
 
 It was made with the help of Claude, an AI assistant.
@@ -40,6 +40,10 @@ games, in `applications/gargoyle/saves/`, are left alone.
 - With **words**, tapping *examine*, holding *drawbridge* in the text, and tapping **Enter** is a
   whole command.
 - Gray keys, such as *look* and *N*, run a command right away.
+
+If a game has saves, opening it offers to continue from one of them. This enters `restore` at the
+game's first prompt. Some games start with a question instead, and don't accept that; use *restore*
+on the **compass** page once the game has started.
 
 ## Settings
 
